@@ -1,0 +1,10 @@
+.git
+.env
+.cache
+web/node_modules
+web/dist
+web/*.tsbuildinfo
+out
+.telegram-token*
+.telegram-worker.lock
+__pycache__/

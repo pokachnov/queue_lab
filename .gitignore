@@ -1,0 +1,19 @@
+.env
+.cache/
+web/node_modules/
+web/dist/
+web/*.tsbuildinfo
+out/
+.telegram-token*
+.telegram-worker.lock
+__pycache__/
+
+# Local deployment files for the team server
+/scripts/configure-telegram.sh
+/scripts/update-team-server.sh
+/ОПИСАНИЕ.md
+.env.*
+!.env.example
+*.pem
+*.key
+*Zone.Identifier

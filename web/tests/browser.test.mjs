@@ -1,0 +1,402 @@
+import assert from 'node:assert/strict';
+import { after, before, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { chromium } from 'playwright-core';
+
+const origin = 'http://queuelab.test';
+const dist = new URL('../dist/', import.meta.url);
+const group = {
+  id: 'group',
+  name: 'Учебная группа с длинным названием',
+  subject: 'Алгоритмизация и программирование',
+  teacher: 'Преподаватель',
+  subject_id: 'subject',
+};
+const time = Date.now();
+const date = (minutes) => new Date(time + minutes * 60_000).toISOString();
+const session = {
+  id: 'session',
+  group_id: group.id,
+  title: 'Защита лабораторной работы с длинным названием',
+  starts_at: date(-20),
+  ends_at: date(60),
+  slots: [
+    { position: 0, slot_id: 'past', status: 'available', starts_at: date(-20), ends_at: date(-10) },
+    { position: 1, slot_id: 'booked', status: 'booked', starts_at: date(-10), ends_at: date(10), student: 'Александр Константинопольский' },
+    { position: 2, slot_id: 'next', status: 'available', starts_at: date(10), ends_at: date(30) },
+  ],
+};
+
+let browser;
+before(async () => { browser = await chromium.launch(); });
+after(async () => { await browser?.close(); });
+
+async function openApp(t, { width = 1440, role = 'student', signedIn = true, clock = false, members = [] } = {}) {
+  const context = await browser.newContext({ viewport: { width, height: 810 } });
+  const page = await context.newPage();
+  if (clock) await page.clock.install();
+  page.setDefaultTimeout(6000);
+  const user = { id: role, name: 'Александр Константинопольский', role };
+  const errors = [];
+  const requests = [];
+  let sessions = [structuredClone(session)];
+  page.on('pageerror', (error) => errors.push(error.message));
+  t.after(async () => {
+    await context.close();
+    assert.deepEqual(errors, []);
+  });
+  if (signedIn) {
+    await context.addInitScript((initialUser) => {
+      if (sessionStorage.getItem('fixture-initialized')) return;
+      sessionStorage.setItem('fixture-initialized', '1');
+      localStorage.setItem('session', 'fixture');
+      localStorage.setItem('user', JSON.stringify(initialUser));
+    }, user);
+  }
+  await page.route('**/*', async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    if (url.origin !== origin) return route.abort();
+    if (!url.pathname.startsWith('/api/')) {
+      const asset = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
+      const target = new URL(asset, dist);
+      if (!target.href.startsWith(dist.href)) return route.abort();
+      return route.fulfill({ path: fileURLToPath(target) });
+    }
+    requests.push({ path: url.pathname, method: request.method(), body: request.postDataJSON() });
+    switch (url.pathname) {
+      case '/api/telegram': return route.fulfill({json:{enabled:false,linked:false}});
+      case '/api/notifications': return route.fulfill({ json: { items: [] } });
+      case '/api/auth/logout': return route.fulfill({ json: { ok: true } });
+      case '/api/auth/login':
+        if (request.postDataJSON().password === 'WrongPassword9!') {
+          return route.fulfill({ status: 401, json: { error: 'Неверная почта или пароль' } });
+        }
+        return route.fulfill({ json: { user } });
+      case '/api/me':
+        return route.fulfill({ json: user });
+      case '/api/groups':
+        return route.fulfill({ json: { groups: [group] } });
+      case '/api/sessions':
+        return route.fulfill({ json: { sessions } });
+      case '/api/subjects':
+        return route.fulfill({ json: { subjects: [{ id: group.subject_id, name: group.subject }] } });
+      case '/api/admin/users':
+        return route.fulfill({ json: { users: [{ ...user, email: 'admin@example.test' }] } });
+      case '/api/groups/group/memberships':
+        return route.fulfill({ json: { members } });
+      case '/api/sessions/next/book':
+        sessions[0].slots[2] = { ...sessions[0].slots[2], status: 'booked', student: user.name };
+        return route.fulfill({ json: { ok: true } });
+      case '/api/sessions/session/advance':
+        sessions[0].slots[1].status = request.postDataJSON().action;
+        return route.fulfill({ json: { ok: true } });
+      default:
+        errors.push('Unexpected API request: ' + url.pathname);
+        return route.fulfill({ status: 404, json: {} });
+    }
+  });
+  await page.goto(origin);
+  if (signedIn) await page.getByRole('heading', { name: session.title }).waitFor();
+  return { page, requests };
+}
+
+for (const width of [320, 390, 768, 1440]) {
+  test(`overview fits at ${width}px in both themes`, async (t) => {
+    const { page } = await openApp(t, { width });
+    const hasOverflow = () => page.evaluate(() => document.documentElement.scrollWidth > innerWidth);
+    assert.equal(await hasOverflow(), false);
+    await page.getByRole('button', { name: 'Включить тёмную тему' }).click();
+    assert.equal(await page.locator('html').getAttribute('data-theme'), 'dark');
+    assert.equal(await hasOverflow(), false);
+  });
+}
+
+test('admin overview stays inside the viewport at layout breakpoints', async (t) => {
+  const { page } = await openApp(t, { role: 'admin' });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.getByRole('button', { name: 'Включить тёмную тему' }).click();
+  for (const width of [1920, 1280, 1101, 1100, 960, 851, 850, 601, 600, 480, 320]) {
+    await page.setViewportSize({ width, height: 810 });
+    const layout = await page.evaluate(() => {
+      const viewport = document.documentElement.clientWidth;
+      const boxes = ['.topbar', '.search', '.welcome .primary', '.stats', '.session', '.weekpanel'].map((selector) => {
+        const { left, right, width } = document.querySelector(selector).getBoundingClientRect();
+        return { selector, left, right, width };
+      });
+      return { viewport, scrollWidth: document.documentElement.scrollWidth, boxes };
+    });
+    assert(layout.scrollWidth <= layout.viewport, `Page overflows at ${width}px`);
+    for (const box of layout.boxes) {
+      assert(box.width > 0 && box.left >= -1 && box.right <= layout.viewport + 1, `${box.selector} is clipped at ${width}px`);
+    }
+    const menu = width <= 600 ? '.mobilemenu' : '.sidebar';
+    assert.equal(await page.locator(menu).isVisible(), true, `Navigation is missing at ${width}px`);
+  }
+});
+
+test('sidebar icons keep the same coordinates while collapsed and expanded', async (t) => {
+  const { page } = await openApp(t, { role: 'admin' });
+  const positions = () => page.locator('.brand button svg,.workspace .avatar,.navitem svg').evaluateAll((nodes) =>
+    nodes.map((node) => {
+      const box = node.getBoundingClientRect();
+      return [box.x + box.width / 2, box.y + box.height / 2];
+    }),
+  );
+  const original = await positions();
+  assert(original.every(([x]) => x === original[0][0]));
+  await page.getByRole('button', { name: 'Свернуть меню' }).click();
+  await page.waitForFunction(() => document.querySelector('.sidebar').offsetWidth === 76);
+  assert.deepEqual(await positions(), original);
+  await page.getByRole('button', { name: 'Развернуть меню' }).click();
+  await page.waitForFunction(() => document.querySelector('.sidebar').offsetWidth === 248);
+  assert.deepEqual(await positions(), original);
+});
+
+test('mobile search works and navigation closes the menu', async (t) => {
+  const { page } = await openApp(t, { width: 390 });
+  const search = page.getByRole('searchbox');
+  await search.fill('несуществующее название');
+  await page.getByText('Ничего не найдено', { exact: true }).waitFor();
+  await search.clear();
+  await page.getByRole('heading', { name: session.title }).waitFor();
+  const menu = page.getByRole('button', { name: 'Меню', exact: true });
+  await menu.click();
+  await page.getByRole('button', { name: 'Мои группы', exact: true }).click();
+  await page.getByRole('heading', { name: 'Мои группы', exact: true }).waitFor();
+  assert.equal(await menu.getAttribute('aria-expanded'), 'false');
+  await search.fill('Алгоритмизация');
+  await page.getByText(group.name, { exact: false }).waitFor();
+});
+
+test('student can book only the future free slot', async (t) => {
+  const { page, requests } = await openApp(t);
+  await page.getByText('Время прошло', { exact: true }).waitFor();
+  const booking = page.getByRole('button', { name: 'Записаться', exact: true });
+  assert.equal(await booking.count(), 1);
+  assert.equal(await page.getByRole('button', { name: 'Сдал', exact: true }).count(), 0);
+  await booking.click();
+  await page.getByRole('status').getByText('Вы записаны на защиту').waitFor();
+  await booking.waitFor({ state: 'detached' });
+  assert(requests.some(({ method, path }) => method === 'POST' && path === '/api/sessions/next/book'));
+});
+
+test('teacher advances the current booking', async (t) => {
+  const { page, requests } = await openApp(t, { role: 'teacher' });
+  assert.equal(await page.getByRole('button', { name: 'Записаться', exact: true }).count(), 0);
+  await page.getByRole('button', { name: 'Сдал', exact: true }).click();
+  await page.getByText('Сдано', { exact: true }).waitFor();
+  const advance = requests.find(({ path }) => path === '/api/sessions/session/advance');
+  assert.deepEqual(advance?.body, { slot_id: 'booked', action: 'passed' });
+});
+
+test('admin can open subject management', async (t) => {
+  const { page } = await openApp(t, { role: 'admin' });
+  await page.getByRole('button', { name: 'Участники', exact: true }).click();
+  await page.getByRole('button', { name: 'Добавить предмет' }).click();
+  await page.getByRole('heading', { name: 'Новый предмет' }).waitFor();
+});
+
+test('login shows rejection, accepts retry, and supports logout', async (t) => {
+  const { page, requests } = await openApp(t, { signedIn: false });
+  await page.locator('input[type=email]').fill('student@example.test');
+  const password = page.locator('input[type=password]');
+  const login = page.getByRole('button', { name: 'Войти', exact: true });
+  await password.fill('short');
+  await login.click();
+  assert.equal(await password.evaluate((input) => input.validity.tooShort), true);
+  assert.equal(requests.length, 0);
+  await password.fill('WrongPassword9!');
+  await login.click();
+  await page.getByText('Неверная почта или пароль', { exact: true }).waitFor();
+  await password.fill('QueueTestPass9!');
+  await page.getByRole('button', { name: 'Войти', exact: true }).click();
+  await page.getByRole('heading', { name: session.title }).waitFor();
+  await page.getByRole('button', { name: 'Выйти', exact: true }).click();
+  await page.getByRole('button', { name: 'Войти', exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => localStorage.getItem('token')), null);
+});
+
+test('theme survives a page reload', async (t) => {
+  const { page } = await openApp(t);
+  await page.getByRole('button', { name: 'Включить тёмную тему' }).click();
+  await page.waitForFunction(() => localStorage.getItem('theme') === 'dark');
+  await page.reload();
+  await page.getByRole('button', { name: 'Включить светлую тему' }).waitFor();
+  assert.equal(await page.locator('html').getAttribute('data-theme'), 'dark');
+});
+
+test('open schedule receives teacher changes without a reload', async (t) => {
+  const { page } = await openApp(t, { clock: true });
+  const updated = structuredClone(session);
+  updated.slots[2].status = 'booked';
+  updated.slots[2].student = 'Новый участник';
+  await page.route('**/api/sessions', route => route.fulfill({ json: { sessions: [updated] } }));
+  await page.clock.fastForward(15001);
+  await page.getByText('Новый участник', { exact: true }).waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Записаться', exact: true }).count(), 0);
+});
+
+test('schedule moves an ended session to the read-only archive', async (t) => {
+  const { page } = await openApp(t, { role: 'admin', clock: true });
+  await page.getByRole('button', { name: 'Смотреть расписание' }).click();
+  await page.getByRole('heading', { name: session.title }).waitFor();
+  await page.clock.fastForward(61 * 60_000);
+  await page.getByText('Пока нет защит', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Архив защит' }).click();
+  await page.getByRole('heading', { name: session.title }).waitFor();
+  assert.equal(await page.locator('.session button').count(), 0);
+  await page.getByRole('button', { name: 'К текущим защитам' }).click();
+  assert.equal(await page.locator('.session').count(), 0);
+});
+
+test('settings footer follows the content and reaches the bottom on tall screens', async (t) => {
+  const { page } = await openApp(t);
+  await page.getByRole('button', { name: 'Настройки', exact: true }).first().click();
+  await page.locator('.settingspanel').waitFor();
+  for (const height of [1040, 430]) {
+    await page.setViewportSize({ width: 1400, height });
+    const bounds = await page.evaluate(() => ({
+      footer: document.querySelector('footer').getBoundingClientRect().toJSON(),
+      panel: document.querySelector('.settingspanel').getBoundingClientRect().bottom,
+      padding: parseFloat(getComputedStyle(document.querySelector('.content')).paddingBottom),
+    }));
+    assert(bounds.footer.top >= bounds.panel + 31);
+    assert(Math.abs(bounds.footer.bottom - Math.max(height - bounds.padding, bounds.panel + 32 + bounds.footer.height)) <= 1);
+  }
+});
+
+test('student can choose a group and reapply after rejection', async (t) => {
+  const { page, requests } = await openApp(t);
+  const catalog = ['active', 'pending', 'rejected', 'available', 'subject_taken'].map((status) => ({
+    ...group, id: status, name: 'Группа ' + status, status,
+  }));
+  await page.route('**/api/discover/groups', route => route.fulfill({ json: { groups: catalog } }));
+  let applications = 0;
+  await page.route('**/api/groups/rejected/join', route => {
+    assert.equal(route.request().method(), 'POST');
+    applications++;
+    catalog[2].status = 'pending';
+    return route.fulfill({ json: { ok: true } });
+  });
+  const open = page.getByRole('button', { name: 'Вступить в группу', exact: true });
+  await open.click();
+  const rows = page.locator('.joinrow');
+  await rows.first().waitFor();
+  assert.equal(await rows.count(), 5);
+  for (const item of catalog) {
+    assert.equal(await rows.filter({ hasText: item.name }).isEnabled(), ['available', 'rejected'].includes(item.status));
+  }
+  await rows.filter({ hasText: 'Подать повторно' }).click();
+  await page.getByText('Заявка отправлена преподавателю', { exact: true }).waitFor();
+  await open.click();
+  const reapplied = rows.filter({ hasText: 'Группа rejected' });
+  await reapplied.getByText('Заявка на рассмотрении').waitFor();
+  assert.equal(await reapplied.isDisabled(), true);
+  assert.equal(applications, 1);
+});
+
+test('student sees the nearest defence, updated time and transfer controls', async (t) => {
+  const { page } = await openApp(t, { clock: true });
+  const changed = structuredClone(session);
+  changed.slots[2] = { ...changed.slots[2], status: 'booked', student_id: 'student', booked_for: date(20) };
+  changed.slots.push({ slot_id: 'later', status: 'available', starts_at: date(35), ends_at: date(50) });
+  await page.route('**/api/sessions', route => route.fulfill({ json: { sessions: [changed] } }));
+  await page.clock.fastForward(15001);
+  await page.getByRole('heading', { name: 'Моя ближайшая защита' }).waitFor();
+  await page.getByText(/Перед вами: 1/).waitFor();
+  await page.getByText(/Было .* → стало/).waitFor();
+  await page.getByRole('button', { name: 'Отменить запись' }).waitFor();
+  await page.route('**/api/sessions/later/move', route => {
+    assert.equal(route.request().postDataJSON().from, 'next');
+    return route.fulfill({ json: { ok: true } });
+  });
+  await page.getByRole('button', { name: 'Перенести сюда' }).click();
+  await page.getByRole('status').getByText('Запись перенесена').waitFor();
+});
+
+test('teacher sends a revision comment and opens requests from groups', async (t) => {
+  const { page, requests } = await openApp(t, { role: 'teacher' });
+  await page.getByRole('button', { name: 'На доработку' }).click();
+  await page.getByLabel('Что исправить').fill('Исправьте расчёт');
+  await page.getByRole('button', { name: 'Сохранить результат' }).click();
+  await page.getByRole('status').getByText('Результат сохранён').waitFor();
+  assert.equal(requests.find(r => r.path.endsWith('/advance')).body.comment, 'Исправьте расчёт');
+  await page.getByRole('button', { name: 'Мои группы', exact: true }).click();
+  await page.getByRole('button', { name: /Заявки на вступление/ }).click();
+  await page.getByRole('heading', { name: 'Заявки на вступление' }).waitFor();
+});
+
+for (const role of ['admin', 'teacher', 'student']) {
+  test(`group roster visibility for ${role}`, async (t) => {
+    const members = [
+      { student_id: 'enrolled', name: 'Ольга Иванова', status: 'active' },
+      { student_id: 'applicant', name: 'Новая заявка', status: 'pending' },
+    ];
+    const { page } = await openApp(t, { role, members });
+    await page.getByRole('button', { name: 'Мои группы', exact: true }).click();
+    const button = page.getByRole('button', { name: 'Состав групп' });
+    if (role === 'student') {
+      assert.equal(await button.count(), 0);
+      return;
+    }
+    await button.click();
+    await page.getByRole('heading', { name: 'Состав групп' }).waitFor();
+    const roster = page.locator('.roster');
+    await roster.locator('summary').click();
+    await roster.getByText('Ольга Иванова').waitFor();
+    assert.equal(await roster.getByText('Новая заявка').count(), 0);
+  });
+}
+
+for (const role of ['admin', 'teacher', 'student']) {
+  test(`projector access and public queue for ${role}`, async t => {
+    const { page } = await openApp(t, { role, clock: true });
+    const launch = page.getByRole('button', { name: 'Режим проектора' });
+    if (role === 'student') {
+      assert.equal(await launch.count(), 0);
+      return;
+    }
+    await launch.click();
+    await page.getByText('Запись №2', { exact: true }).waitFor();
+    const updated = structuredClone(session);
+    updated.slots[2].status = 'booked';
+    updated.slots[2].student = 'Личное имя';
+    await page.route('**/api/sessions', r => r.fulfill({ json: { sessions: [updated] } }));
+    await page.clock.fastForward(15001);
+    await page.getByText('Запись №3', { exact: true }).waitFor();
+    assert.doesNotMatch(await page.locator('body').innerText(), /Личное имя|Константинопольский/);
+    await page.getByRole('button', { name: 'Выйти из проектора' }).click();
+    await launch.waitFor();
+  });
+}
+
+test('new queue notification opens the schedule and marks the item read', async t => {
+  const { page } = await openApp(t, { clock: true });
+  let read = false;
+  await page.route('**/api/notifications', route => {
+    if (route.request().method() === 'POST') {
+      assert.equal(route.request().postDataJSON().key, 'queue-example');
+      read = true;
+      return route.fulfill({ json: { ok: true } });
+    }
+    return route.fulfill({ json: { items: [{ key: 'queue-example', kind: 'queue',
+      destination: 'schedule', message: 'Перед вами один человек', read }] } });
+  });
+  await page.clock.fastForward(15001);
+  await page.getByRole('button', {name:'Уведомления, непрочитанных: 1'}).click();
+  const panel = page.getByRole('dialog', {name:'Уведомления'});
+  await panel.getByRole('button', {name:/Перед вами один человек/}).click();
+  await page.getByRole('button', {name:'Уведомления, непрочитанных: 0'}).waitFor();
+  assert.equal(read, true);
+});
+
+test('Telegram settings issue a private bot link', async t => {
+  const {page} = await openApp(t);
+  await page.route('**/api/telegram',route=>route.fulfill({json:route.request().method()==='POST'
+    ? {url:'https://t.me/queue_lab_hse_bot?start=test'} : {enabled:true,linked:false}}));
+  await page.getByRole('button',{name:'Настройки',exact:true}).click();
+  await page.getByRole('button',{name:'Подключить Telegram'}).click();
+  assert.equal(await page.getByRole('link',{name:'Открыть бота и нажать Start'}).getAttribute('href'),
+    'https://t.me/queue_lab_hse_bot?start=test');
+});

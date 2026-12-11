@@ -14,6 +14,7 @@ import (
 
 	"queuelab/internal/dto"
 	"queuelab/internal/entity"
+	"queuelab/internal/repo/postgres"
 )
 
 var emailRE = regexp.MustCompile(`^[^\s@]+@[^\s@]+\.[^\s@]+$`)
@@ -36,7 +37,7 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user := entity.User{Name: in.Name, Email: in.Email}
-	e := s.db.QueryRowContext(r.Context(), `INSERT INTO users(name,email,password_hash) VALUES($1,$2,$3) RETURNING id,name,role`, user.Name, user.Email, string(hash)).Scan(&user.ID, &user.Name, &user.Role)
+	e := postgres.CreateUser(r.Context(), s.db, &user, hash)
 	if e != nil {
 		write(w, 409, response{"error": "Эта почта уже зарегистрирована"})
 		return
@@ -77,9 +78,7 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 		write(w, 400, response{"error": "Некорректный запрос"})
 		return
 	}
-	var user entity.User
-	var hash string
-	e := s.db.QueryRow(`SELECT id,name,role,password_hash FROM users WHERE email=$1`, strings.ToLower(strings.TrimSpace(in.Email))).Scan(&user.ID, &user.Name, &user.Role, &hash)
+	user, hash, e := postgres.UserCredentials(r.Context(), s.db, strings.ToLower(strings.TrimSpace(in.Email)))
 	if e != nil || bcrypt.CompareHashAndPassword([]byte(hash), []byte(in.Password)) != nil {
 		write(w, 401, response{"error": "Неверная почта или пароль"})
 		return

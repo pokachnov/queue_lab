@@ -11,6 +11,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
 	"go.uber.org/zap"
+
+	"queuelab/internal/config"
 )
 
 type server struct {
@@ -34,11 +36,11 @@ func Run() {
 		panic(err)
 	}
 	defer logger.Sync()
-	config, err := loadConfiguration()
+	cfg, err := config.Load()
 	if err != nil {
 		logger.Fatal("configuration", zap.Error(err))
 	}
-	pool, err := pgxpool.New(context.Background(), config.DatabaseURL)
+	pool, err := pgxpool.New(context.Background(), cfg.DatabaseURL)
 	if err != nil {
 		logger.Fatal("database pool", zap.Error(err))
 	}
@@ -63,13 +65,10 @@ func Run() {
 		}
 		return
 	}
-	s := &server{db: db, jwtKey: []byte(os.Getenv("JWT_SECRET")), logger: logger}
+	s := &server{db: db, jwtKey: []byte(cfg.JWTSecret), logger: logger}
 	go s.cleanExpiredData()
 	go s.superviseTelegram()
-	port := os.Getenv("PORT")
-	if port == "" {
-		port = "8080"
-	}
+	port := cfg.Port
 	logger.Info("server started", zap.String("port", port))
 	httpServer := &http.Server{
 		Addr:              ":" + port,

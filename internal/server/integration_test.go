@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -524,6 +525,108 @@ func TestIntegrationQueueWorkflow(t *testing.T) {
 				t.Fatalf("age %v: %d sessions %d slots %d waiters %d results, %v", tc.age, sessions, slots, waiters, results, err)
 			}
 		}
+	})
+
+	t.Run("recurring schedules, templates and protected changes", func(t *testing.T) {
+		start := time.Now().UTC().Truncate(time.Minute).Add(48 * time.Hour)
+		in := response{"title": "Seminar", "group_id": group.ID, "starts_at": start, "slot_minutes": 20, "repeat": 3, "weeks": 2, "template": "Weekly"}
+		var result struct{ IDs []string }
+		call(t, "POST", "/sessions", teacher.Token, in, 201, &result)
+		if len(result.IDs) != 3 {
+			t.Fatal(result)
+		}
+		id := result.IDs[0]
+		var last time.Time
+		if err := db.QueryRow("SELECT starts_at FROM sessions WHERE id=$1", result.IDs[2]).Scan(&last); err != nil || !last.Equal(start.Add(28*24*time.Hour)) {
+			t.Fatal(err, last)
+		}
+		var list struct{ Templates []entity }
+		call(t, "GET", "/sessions/templates", teacher.Token, nil, 200, &list)
+		if len(list.Templates) != 1 {
+			t.Fatal(list)
+		}
+		call(t, "POST", "/sessions/templates", teacher.Token, response{"id": list.Templates[0].ID}, 200, nil)
+		call(t, "GET", "/sessions/templates", teacher.Token, nil, 200, &list)
+		if len(list.Templates) != 0 {
+			t.Fatal(list)
+		}
+		var seat string
+		if err := db.QueryRow("SELECT id FROM slots WHERE session_id=$1 AND position=0", id).Scan(&seat); err != nil {
+			t.Fatal(err)
+		}
+		call(t, "POST", "/sessions/"+seat+"/book", student.Token, nil, 200, nil)
+		in["repeat"] = 1
+		in["template"] = ""
+		in["starts_at"] = start.Add(time.Hour)
+		in["slot_minutes"] = 10
+		path := "/sessions/" + id
+		call(t, "POST", path+"/edit", teacher.Token, in, 409, nil)
+		in["slot_minutes"] = 20
+		call(t, "POST", path+"/edit", teacher.Token, in, 200, nil)
+		if err := db.QueryRow("SELECT starts_at FROM slots WHERE id=$1 AND student_id=$2", seat, student.User.ID).Scan(&last); err != nil || !last.Equal(start.Add(time.Hour)) {
+			t.Fatal(err, last)
+		}
+		call(t, "POST", path+"/cancel-session", student.Token, nil, 404, nil)
+		call(t, "POST", path+"/cancel-session", teacher.Token, nil, 200, nil)
+		var n int
+		if err := db.QueryRow("SELECT count(*) FROM notification_events WHERE user_id=$1 AND message LIKE 'Отменена защита%Seminar%'", student.User.ID).Scan(&n); err != nil || n != 1 {
+			t.Fatal(err, n)
+		}
+		if err := db.QueryRow("SELECT count(*) FROM sessions WHERE title='Seminar'").Scan(&n); err != nil || n != 2 {
+			t.Fatal(err, n)
+		}
+	})
+
+	t.Run("fixed streams share capacity and never shift", func(t *testing.T) {
+		var se entity
+		start := time.Now().UTC().Truncate(time.Minute).Add(time.Hour)
+		input := response{"group_id": group.ID, "title": "Exam", "starts_at": start, "ends_at": start.Add(181 * time.Minute), "slot_minutes": 30, "stream_capacity": 7}
+		call(t, "POST", "/sessions", teacher.Token, input, 400, nil)
+		input["ends_at"] = start.Add(3 * time.Hour)
+		call(t, "POST", "/sessions", teacher.Token, input, 201, &se)
+		var seats, intervals int
+		var first, next string
+		if err := db.QueryRow(`SELECT count(*),count(DISTINCT book_at),min(id::text) FILTER(WHERE position=0),min(id::text) FILTER(WHERE position=7)
+            FROM bookable_slots WHERE session_id=$1 AND book_end-book_at=interval '30 minutes'`, se.ID).Scan(&seats, &intervals, &first, &next); err != nil || seats != 42 || intervals != 6 {
+			t.Fatal(err, seats, intervals)
+		}
+		post := func(id, action string, who account, data response, status int) {
+			call(t, "POST", "/sessions/"+id+"/"+action, who.Token, data, status, nil)
+		}
+		post(first, "book", student, nil, 200)
+		post(first, "book", otherStudent, nil, 200)
+		post(next, "book", student, nil, 409)
+		post(next, "move", student, response{"from": first}, 200)
+		post(first, "move", student, response{"from": next}, 200)
+		// Fill five more seats, then verify that the eighth student cannot spill into another interval.
+		for i := 0; i < 6; i++ {
+			email := fmt.Sprintf("stream%d@example.test", i)
+			participant := register(email, "Участник потока")
+			call(t, "POST", groupPath+"/add-student", teacher.Token, response{"email": email}, 200, nil)
+			if i == 5 {
+				post(first, "book", participant, nil, 409)
+				post(next, "book", participant, nil, 200)
+				post(first, "move", participant, response{"from": next}, 409)
+				post(next, "cancel", participant, nil, 200)
+			} else {
+				post(first, "book", participant, nil, 200)
+			}
+		}
+		if _, err := db.Exec("UPDATE slots SET starts_at=now()-interval '1 minute',ends_at=now()+interval '29 minutes' WHERE session_id=$1 AND position<7", se.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec("UPDATE sessions SET starts_at=now()-interval '1 minute' WHERE id=$1", se.ID); err != nil {
+			t.Fatal(err)
+		}
+		var second string
+		if err := db.QueryRow("SELECT id FROM slots WHERE session_id=$1 AND position=1", se.ID).Scan(&second); err != nil {
+			t.Fatal(err)
+		}
+		post(se.ID, "advance", teacher, response{"slot_id": second, "action": "passed"}, 200)
+		if err := db.QueryRow("SELECT count(*) FROM bookable_slots WHERE session_id=$1 AND book_at>=$2", se.ID, start.Add(30*time.Minute)).Scan(&seats); err != nil || seats != 35 {
+			t.Fatal(err, seats)
+		}
+		call(t, "GET", "/sessions", student.Token, nil, 200, nil)
 	})
 
 	t.Run("demoted teacher loses access to former groups' schedules", func(t *testing.T) {

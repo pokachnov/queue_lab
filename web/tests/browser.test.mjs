@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -31,7 +32,7 @@ let browser;
 before(async () => { browser = await chromium.launch(); });
 after(async () => { await browser?.close(); });
 
-async function openApp(t, { width = 1440, role = 'student', signedIn = true, clock = false, members = [] } = {}) {
+async function openApp(t, { width = 1440, role = 'student', signedIn = true, clock = false, members = [], initialSession = session, templates = [], invite = '' } = {}) {
   const context = await browser.newContext({ viewport: { width, height: 810 } });
   const page = await context.newPage();
   if (clock) await page.clock.install();
@@ -39,7 +40,7 @@ async function openApp(t, { width = 1440, role = 'student', signedIn = true, clo
   const user = { id: role, name: 'Александр Константинопольский', role };
   const errors = [];
   const requests = [];
-  let sessions = [structuredClone(session)];
+  let sessions = [structuredClone(initialSession)];
   page.on('pageerror', (error) => errors.push(error.message));
   t.after(async () => {
     await context.close();
@@ -75,8 +76,13 @@ async function openApp(t, { width = 1440, role = 'student', signedIn = true, clo
         return route.fulfill({ json: { user } });
       case '/api/me':
         return route.fulfill({ json: user });
+      case '/api/discover/groups': return route.fulfill({json:{groups:[{...group,status:'available'},{...group,id:'other',status:'available'}]}});
+      case '/api/groups/group/join':
+      case '/api/sessions/session/edit':
+      case '/api/sessions/session/cancel-session': return route.fulfill({json:{ok:true}});
       case '/api/groups':
         return route.fulfill({ json: { groups: [group] } });
+      case '/api/sessions/templates': return route.fulfill({json:{templates}});
       case '/api/sessions':
         return route.fulfill({ json: { sessions } });
       case '/api/subjects':
@@ -96,7 +102,7 @@ async function openApp(t, { width = 1440, role = 'student', signedIn = true, clo
         return route.fulfill({ status: 404, json: {} });
     }
   });
-  await page.goto(origin);
+  await page.goto(origin + invite);
   if (signedIn) await page.getByRole('heading', { name: session.title }).waitFor();
   return { page, requests };
 }
@@ -442,3 +448,105 @@ test('Telegram settings issue a private bot link', async t => {
   assert.equal(await page.getByRole('link',{name:'Открыть бота и нажать Start'}).getAttribute('href'),
     'https://t.me/queue_lab_hse_bot?start=test');
 });
+
+for (const width of [390, 1440]) {
+  test(`create streams with preview at ${width}px`, async t => {
+    const { page, requests } = await openApp(t, { width, role: 'teacher' });
+    await page.getByRole('button', { name: 'Создать защиту', exact: true }).first().click();
+    const form = page.locator('.modalform');
+    await form.getByLabel('Группа').selectOption('group');
+    await form.getByLabel('Название защиты').fill('Экзамен');
+    await form.getByLabel('Тип защиты').selectOption('streams');
+    await form.getByLabel('Начало').fill('2035-05-10T11:30');
+    await form.getByLabel('Окончание').fill('14:31');
+    await form.getByLabel('Интервал').fill('30');
+    await form.getByLabel('Человек в потоке').fill('7');
+    const submit = form.getByText('Создать расписание');
+    assert.equal(await submit.isDisabled(), true);
+    await form.getByLabel('Окончание').fill('14:30');
+    await form.getByText(/Потоков: 6 · Мест всего: 42/).waitFor();
+    assert.equal(await form.evaluate(el => el.scrollWidth <= el.clientWidth), true);
+    await submit.click();
+    await page.getByText('Расписание создано').waitFor();
+    const payload = requests.find(r => r.path === '/api/sessions' && r.method === 'POST').body;
+    assert.equal(payload.stream_capacity, 7);
+    assert.equal(payload.slot_minutes, 30);
+    assert.equal(payload.ends_at, '2035-05-10T11:30:00.000Z');
+  });
+
+  test(`one action per interval at ${width}px`, async t => {
+    const slots = Array.from({ length: 42 }, (_, i) => ({
+      position: i, slot_id: String(i), status: 'available',
+      starts_at: date(10 + 30 * Math.floor(i / 7)), ends_at: date(40 + 30 * Math.floor(i / 7)),
+    }));
+    Object.assign(slots[0], { status: 'booked', student_id: 'student', student: 'Я' });
+    const { page } = await openApp(t, { width, initialSession: { ...session, stream_capacity: 7, starts_at: date(10), ends_at: date(190), slots } });
+    assert.equal(await page.locator('.stream').count(), 6);
+    assert.equal(await page.getByText('Перенести сюда').count(), 5);
+    assert.equal(await page.getByText('Отменить запись').count(), 1);
+    assert.equal(await page.getByText('Записаться', { exact: true }).count(), 0);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+  });
+}
+
+test('edit one future session and confirm cancellation explicitly', async t => {
+  const { page, requests } = await openApp(t, {role:'teacher', initialSession:{...session,starts_at:date(60),ends_at:date(140)}});
+  await page.getByRole('button',{name:'Изменить',exact:true}).click();
+  assert.equal(await page.getByLabel('Тип защиты').isDisabled(), true);
+  await page.getByLabel('Название защиты').fill('Новый экзамен');
+  await page.getByText('Сохранить изменения').click();
+  await page.getByText('Защита изменена').waitFor();
+  assert.equal(requests.find(r=>r.path.endsWith('/edit')).body.title,'Новый экзамен');
+  await page.getByText('Отменить защиту',{exact:true}).click();
+  assert.equal(requests.some(r=>r.path.endsWith('/cancel-session')),false);
+  await page.getByText('Да, отменить защиту').click();
+  await page.getByText('Защита отменена').waitFor();
+});
+
+test('create a recurring stream from a named template', async t => {
+  const settings = {...session,starts_at:'2035-05-10T08:30:00Z', ends_at:'2035-05-10T11:30:00Z',slot_minutes:30,stream_capacity:7,repeat:3,weeks:2};
+  const {page,requests}=await openApp(t,{role:'admin',templates:[{id:'exam',name:'Экзамен',settings}]});
+  await page.getByRole('button',{name:'Создать защиту',exact:true}).first().click();
+  await page.getByLabel('Шаблон',{exact:true}).selectOption('exam');
+  await page.getByText(/Потоков: 6/).waitFor();
+  await page.getByLabel('Сохранить как шаблон').fill('Экзамен 2');
+  await page.getByText('Создать расписание').click();
+  await page.getByText('Создано занятий: 3').waitFor();
+  const payload=requests.find(r=>r.path==='/api/sessions' && r.method==='POST').body;
+  assert.equal(payload.weeks,2);
+  assert.equal(payload.template,'Экзамен 2');
+});
+
+test('invitation opens only the selected group after sign in',async t=>{
+  const {page,requests}=await openApp(t,{signedIn:false,invite:'/?join=group'});
+  await page.locator('input[type=email]').fill('student@example.test');
+  await page.locator('input[type=password]').fill('QueueTestPass9!');
+  await page.getByRole('button',{name:'Войти',exact:true}).click();
+  await page.locator('.joinrow').first().waitFor();
+  assert.equal(await page.locator('.joinrow').count(),1);
+  assert.equal(requests.some(r=>r.path.endsWith('/join')),false);
+  await page.locator('.joinrow').click();
+  await page.getByText('Заявка отправлена преподавателю').waitFor();
+});
+
+for (const width of [390,1440]) {
+  test(`gradebook download and group QR at ${width}px`,async t=>{
+    const members=[{student_id:'s',name:'Иван',email:'i@example.test',status:'active'}];
+    const initialSession={...session,slots:[{...session.slots[1],student_id:'s',status:'revision',feedback:'Проверить вывод'}]};
+    const {page}=await openApp(t,{width,role:'teacher',members,initialSession});
+    if(width===390) await page.locator('.mobilemenu').click();
+    await page.getByRole('button',{name:'Мои группы',exact:true}).click();
+    await page.getByText('QR-код',{exact:true}).click();
+    assert.equal(await page.getByLabel('Ссылка на группу').inputValue(),origin+'/?join=group');
+    await page.locator('.invite > svg').waitFor();
+    await page.locator('.modalhead button').click();
+    await page.getByText('Ведомость',{exact:true}).click();
+    await page.locator('td').filter({hasText:'Проверить вывод'}).waitFor();
+    assert.equal(await page.locator('.grade-modal').evaluate(el=>el.scrollWidth<=el.clientWidth),true);
+    const download=page.waitForEvent('download',{timeout:6000});
+    await page.getByText('Скачать Excel').click();
+    const file=await download;
+    assert.match(file.suggestedFilename(),/\.xlsx$/);
+    assert.equal((await readFile(await file.path())).subarray(0,2).toString(),'PK');
+  });
+}

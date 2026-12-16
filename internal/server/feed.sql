@@ -1,6 +1,7 @@
 WITH booked AS (
     SELECT sl.*, se.title, se.starts_at AS session_start, se.ends_at AS session_end,
-           row_number() OVER (PARTITION BY sl.session_id ORDER BY sl.position) AS place
+           CASE WHEN se.stream_capacity IS NULL THEN row_number() OVER (PARTITION BY sl.session_id ORDER BY sl.position)
+                WHEN sl.ends_at>now() THEN 1 END AS place
     FROM memberships m JOIN sessions se ON se.group_id=m.group_id
     JOIN slots sl ON sl.session_id=se.id AND sl.status='booked'
     WHERE m.student_id=$1 AND m.status='active' AND se.ends_at>now() AND $2='student'

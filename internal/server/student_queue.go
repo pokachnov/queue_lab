@@ -34,7 +34,9 @@ func (s *server) studentQueue(w http.ResponseWriter, r *http.Request, c *claims,
 	switch action {
 	case "wait":
 		res, err = tx.Exec(`INSERT INTO session_waiters(session_id,student_id) SELECT $1::uuid,$2::uuid
- WHERE NOT EXISTS(SELECT 1 FROM bookable_slots b WHERE b.session_id=$1 AND NOT EXISTS(SELECT 1 FROM slot_offers o WHERE o.slot_id=b.id))
+ WHERE EXISTS(SELECT 1 FROM sessions se WHERE se.id=$1 AND (se.stream_capacity IS NULL OR
+        EXISTS(SELECT 1 FROM slots sl WHERE sl.session_id=se.id AND sl.starts_at>statement_timestamp())))
+ AND NOT EXISTS(SELECT 1 FROM bookable_slots b WHERE b.session_id=$1 AND NOT EXISTS(SELECT 1 FROM slot_offers o WHERE o.slot_id=b.id))
  AND NOT EXISTS(SELECT 1 FROM slots WHERE session_id=$1 AND student_id=$2 AND status IN ('booked','passed')) ON CONFLICT DO NOTHING`, session, c.UserID)
 	case "leave":
 		res, err = tx.Exec(`DELETE FROM session_waiters WHERE session_id=$1 AND student_id=$2`, session, c.UserID)
@@ -42,7 +44,12 @@ func (s *server) studentQueue(w http.ResponseWriter, r *http.Request, c *claims,
 		res, err = tx.Exec(`UPDATE slots SET status='available',student_id=NULL,booked_for=NULL WHERE id=$1 AND student_id=$2 AND status='booked' AND starts_at>now()`, id, c.UserID)
 	case "move", "book":
 		var start, end sql.NullTime
-		err = tx.QueryRow(`SELECT book_at, book_end FROM bookable_slots b WHERE id=$1 AND NOT EXISTS(SELECT 1 FROM slot_offers o WHERE o.slot_id=b.id AND o.student_id<>$2)`, id, c.UserID).Scan(&start, &end)
+		err = tx.QueryRow(`SELECT b.id, b.book_at, b.book_end
+            FROM slots requested JOIN sessions se ON se.id=requested.session_id
+            JOIN bookable_slots b ON b.session_id=se.id AND
+                (b.id=requested.id OR (se.stream_capacity IS NOT NULL AND b.starts_at=requested.starts_at))
+            WHERE requested.id=$1 AND NOT EXISTS(SELECT 1 FROM slot_offers o WHERE o.slot_id=b.id AND o.student_id<>$2)
+            ORDER BY (b.id=requested.id) DESC, b.position LIMIT 1`, id, c.UserID).Scan(&id, &start, &end)
 		if err == nil && action == "move" {
 			var old string
 			err = tx.QueryRow(`UPDATE slots SET status='available',student_id=NULL,booked_for=NULL WHERE id=$1 AND session_id=$2 AND student_id=$3 AND status='booked' AND starts_at>now() RETURNING id`, input.From, session, c.UserID).Scan(&old)

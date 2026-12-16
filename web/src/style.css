@@ -1250,3 +1250,32 @@ html {
 .notification-bell small { position: absolute; right: -4px; top: -4px; background: var(--accent,#ff9040); color: #171717; border-radius: 8px; padding: 0 4px; font-size: 10px; }
 .notification-row { width: 100%; display: flex; gap: 12px; justify-content: space-between; padding: 12px 4px; text-align: left; background: transparent; color: var(--text); border: 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 .notification-row small { color: var(--muted); }
+
+.stream-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(145px,100%),1fr)); gap:12px }
+.stream-fields label,.stream-fields input { min-width:0; width:100% }
+.stream { padding:12px 0; border-top:1px solid var(--line) }
+.stream-head { display:flex; flex-wrap:wrap; align-items:center; gap:8px 16px }
+.stream-head b { font-variant-numeric:tabular-nums }
+.stream-head small { color:var(--muted) }
+.stream-head button { margin-left:auto; padding:8px 12px }
+.stream .modalform { margin:12px 0 }
+@media (max-width:600px) { .stream-head button { width:100% } }
+
+.grade-modal { width:min(1040px,100%) }
+.grade-actions,.template-picker { display:flex; flex-wrap:wrap; gap:12px; align-items:center; justify-content:space-between }
+.template-picker label { min-width:0; flex:1 1 180px }
+.schedule-form { grid-template-columns:minmax(0,1fr) }
+.schedule-form select,.schedule-form input { width:100%; min-width:0 }
+.grade-scroll { max-height:54vh; overflow:auto; border:1px solid var(--line); border-radius:10px }
+.grade-scroll table { border-spacing:0; width:100%; text-align:left; font-size:13px }
+.grade-scroll :is(th,td) { min-width:165px; padding:14px; border-bottom:1px solid var(--line); overflow-wrap:anywhere }
+.grade-scroll th { position:sticky; top:0; background:var(--surface2); z-index:2 }
+.grade-scroll td:first-child { background:var(--surface); font-weight:600 }
+@media (min-width:700px) {
+  .grade-scroll :is(th,td):first-child { position:sticky; left:0; min-width:215px; border-right:1px solid var(--line) }
+  .grade-scroll th:first-child { z-index:3 }
+}
+.invite { display:grid; gap:14px; text-align:center; grid-template-columns:minmax(0,1fr); justify-items:center }
+.invite svg { max-width:100%; height:auto }
+.invite p { margin:0; color:var(--muted) }
+.invite input { width:100%; padding:10px; border-radius:8px; border:1px solid var(--line); background:var(--surface2); color:var(--text) }

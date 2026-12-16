@@ -11,10 +11,12 @@
   "dependencies": {
     "@vitejs/plugin-react": "latest",
     "lucide-react": "^0.468.0",
+    "qrcode.react": "4.2.0",
     "react": "latest",
     "react-dom": "latest",
     "typescript": "latest",
-    "vite": "latest"
+    "vite": "latest",
+    "write-excel-file": "4.1.1"
   },
   "devDependencies": {
     "@types/react": "latest",

@@ -25,8 +25,9 @@ func (s *server) advanceQueue(w http.ResponseWriter, r *http.Request, c *claims,
 	}
 	defer tx.Rollback()
 	var owner string
+	var streams bool
 	var sessionStart, sessionEnd time.Time
-	if err = tx.QueryRow(`SELECT g.teacher_id,se.starts_at,se.ends_at FROM sessions se JOIN groups g ON g.id=se.group_id WHERE se.id=$1 FOR UPDATE OF se`, sessionID).Scan(&owner, &sessionStart, &sessionEnd); err != nil || (c.Role != "admin" && owner != c.UserID) {
+	if err = tx.QueryRow(`SELECT g.teacher_id,se.starts_at,se.ends_at,se.stream_capacity IS NOT NULL FROM sessions se JOIN groups g ON g.id=se.group_id WHERE se.id=$1 FOR UPDATE OF se`, sessionID).Scan(&owner, &sessionStart, &sessionEnd, &streams); err != nil || (c.Role != "admin" && owner != c.UserID) {
 		write(w, 403, response{"error": "Нет доступа к очереди"})
 		return
 	}
@@ -40,7 +41,7 @@ func (s *server) advanceQueue(w http.ResponseWriter, r *http.Request, c *claims,
 	}
 	var earlier int
 	err = tx.QueryRow(`SELECT count(*) FROM slots WHERE session_id=$1 AND position<$2 AND status='booked'`, sessionID, position).Scan(&earlier)
-	if err != nil || earlier > 0 {
+	if err != nil || (!streams && earlier > 0) {
 		write(w, 409, response{"error": "Сначала завершите предыдущие защиты"})
 		return
 	}
@@ -62,6 +63,14 @@ func (s *server) advanceQueue(w http.ResponseWriter, r *http.Request, c *claims,
 	}
 	shift := end.Sub(now).Seconds()
 	_, err = tx.Exec(`UPDATE slots SET status=$1, feedback=CASE WHEN $1='revision' THEN $3 ELSE NULL END WHERE id=$2`, input.Action, input.SlotID, strings.TrimSpace(input.Comment))
+	if streams {
+		if err != nil || tx.Commit() != nil {
+			write(w, 500, response{"error": "Не удалось сохранить результат"})
+			return
+		}
+		write(w, 200, response{"ok": true})
+		return
+	}
 	if err == nil && shift > 0 {
 		_, err = tx.Exec(`UPDATE slots SET starts_at=starts_at-($1 * interval '1 second'),ends_at=ends_at-($1 * interval '1 second') WHERE session_id=$2 AND position>$3 AND status IN ('available','booked')`, shift, sessionID, position)
 	}

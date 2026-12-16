@@ -1,3 +1,5 @@
+import { Gradebook, Invite } from './GroupTools';
+import { Fragment } from 'react';
 import TelegramSettings from './TelegramSettings';
 import Landing, { SocialLinks } from './Landing';
 import Notifications from './Notifications';
@@ -26,7 +28,7 @@ import {
 
 type Role = 'student' | 'teacher' | 'admin';
 type Page = 'overview' | 'schedule' | 'groups' | 'students' | 'settings';
-type Modal = '' | 'register' | 'group' | 'session' | 'join' | 'subject' | 'requests' | 'roster';
+type Modal = '' | 'register' | 'group' | 'session' | 'join' | 'subject' | 'requests' | 'roster' | 'invite' | 'grades' | 'cancel';
 
 type User = {
   id: string;
@@ -35,7 +37,7 @@ type User = {
   email?: string;
 };
 
-type Group = {
+export type Group = {
   id: string;
   name: string;
   subject: string;
@@ -67,7 +69,9 @@ type Slot = {
   status: 'available' | 'booked' | 'passed' | 'skipped' | 'revision' | 'closed';
 };
 
-type Session = {
+export type Session = {
+  slot_minutes?: number;
+  stream_capacity?: number;
   id: string;
   group_id: string;
   title: string;
@@ -77,7 +81,7 @@ type Session = {
   waiting?: boolean;
 };
 
-type Membership = {
+export type Membership = {
   student_id: string;
   name: string;
   email: string;
@@ -109,12 +113,35 @@ function readStoredUser(): User | null {
   }
 }
 
+type ScheduleData = {
+  title: string; group_id: string; starts_at: string; ends_at?: string;
+  slot_minutes?: number; stream_capacity?: number; repeat?: number; weeks?: number;
+};
+type ScheduleTemplate = { id: string; name: string; settings: ScheduleData };
+
+function moscowInput(value: string) {
+  return new Date(Date.parse(value) + 3 * 3600000).toISOString().slice(0,16);
+}
+
+function scheduleFields(data: ScheduleData): Record<string,string> {
+  return {
+    title: data.title, group_id: data.group_id,
+    starts_at: moscowInput(data.starts_at), slot_minutes: String(data.slot_minutes ?? 20),
+    mode: data.stream_capacity ? 'streams' : 'standard',
+    capacity: String(data.stream_capacity || 5),
+    end_time: data.ends_at ? moscowInput(data.ends_at).slice(11) : '',
+    frequency: (data.repeat ?? 1) > 1 ? String(data.weeks || 1) : '',
+    repeat: String(data.repeat || 1),
+  };
+}
+
 function App() {
   const [session, setSession] = useState(() => {
     localStorage.removeItem('token');
     return localStorage.getItem('session') ?? '';
   });
-  const [landingOpen, setLandingOpen] = useState(!session);
+  const invite = useRef(new URLSearchParams(location.search).get('join'));
+  const [landingOpen, setLandingOpen] = useState(!session && !invite.current);
   const [user, setUser] = useState<User | null>(readStoredUser);
   const [projectorId, setProjectorId] = useState('');
   const [scheduleUpdated, setScheduleUpdated] = useState(0);
@@ -303,7 +330,7 @@ function App() {
 
   const nearest = sessions.flatMap(session => {
     const index = session.slots.findIndex(slot => slot.student_id === user?.id && slot.status === 'booked');
-    return index >= 0 && Date.parse(session.ends_at) > now
+    return index >= 0 && Date.parse(session.stream_capacity ? session.slots[index].ends_at : session.ends_at) > now
       ? [{ session, slot: session.slots[index], ahead: session.slots.slice(0, index).filter(slot => slot.status === 'booked').length }]
       : [];
   }).sort((a, b) => Date.parse(a.slot.starts_at) - Date.parse(b.slot.starts_at))[0];
@@ -392,11 +419,29 @@ function App() {
     if (window.matchMedia(mobileSidebar).matches) setNavOpen(false);
   };
 
-  const openJoinDialog = async () => {
+  useEffect(() => {
+    if (!session || !user || !invite.current) return;
+    const groupId = invite.current;
+    invite.current = null;
+    const url = new URL(location.href);
+    url.searchParams.delete('join');
+    history.replaceState(history.state, '', url);
+    setPage('groups');
+    if (user.role === 'student') void openJoinDialog(groupId);
+    else setNotice('Заявку на вступление можно подать из аккаунта студента.');
+  }, [session, user?.role]);
+
+  const openJoinDialog = async (groupId?: string) => {
+    setDiscoverableGroups([]);
     setModal('join');
     try {
       const result = await call('/discover/groups');
-      setDiscoverableGroups(result.groups ?? []);
+      const list: DiscoverableGroup[] = result.groups ?? [];
+      const matches = groupId ? list.filter(g => g.id === groupId) : list;
+      if (groupId && !matches.length) {
+        setModal('');
+        setNotice('Группа по ссылке не найдена.');
+      } else setDiscoverableGroups(matches);
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'Не удалось загрузить группы');
     }
@@ -418,7 +463,17 @@ function App() {
         <header><h1>{defence?.title ?? 'Защита недоступна'}</h1>
           <button className="secondary" onClick={() => setProjectorId('')}>Выйти из проектора</button>
         </header>
-        {defence && (ended ? <h2>Защита завершена</h2> : <>
+        {defence && (ended ? <h2>Защита завершена</h2> : defence.stream_capacity ? <>
+          {['Текущий поток', 'Следующий поток'].map((label, index) => {
+            const first = defence.slots.find(slot => index ? Date.parse(slot.starts_at) > now :
+              Date.parse(slot.starts_at) <= now && Date.parse(slot.ends_at) > now);
+            const numbers = bookings.filter(slot => slot.starts_at === first?.starts_at).map(slot => '№' + (slot.position + 1));
+            return <section key={label}><h2>{label}</h2>
+              <strong>{first ? formatTime(first.starts_at) + ' – ' + formatTime(first.ends_at) : '—'}</strong>
+              {first && <p>{numbers.join(', ') || 'Нет записей'}</p>}
+            </section>;
+          })}
+        </> : <>
           <section><h2>Текущий слот</h2>
             <strong>{current ? `Запись №${current.position + 1}` : 'Ожидание'}</strong>
             {current && <p>{formatTime(current.starts_at)} — {formatTime(current.ends_at)}</p>}
@@ -687,7 +742,7 @@ function App() {
             <section className="panel nearest">
               <h2>Моя ближайшая защита</h2>
               <strong>{groups.find(group => group.id === nearest.session.group_id)?.subject} · {nearest.session.title}</strong>
-              <p>{formatDate(nearest.slot.starts_at)} · {formatTime(nearest.slot.starts_at)} МСК · Перед вами: {nearest.ahead}</p>
+              <p>{formatDate(nearest.slot.starts_at)} · {formatTime(nearest.slot.starts_at)} МСК {nearest.session.stream_capacity ? `· Поток до ${formatTime(nearest.slot.ends_at)}` : `· Перед вами: ${nearest.ahead}`}</p>
               {nearest.slot.booked_for && formatTime(nearest.slot.booked_for) !== formatTime(nearest.slot.starts_at) &&
                 <p>Было {formatTime(nearest.slot.booked_for)} → стало {formatTime(nearest.slot.starts_at)}</p>}
             </section>
@@ -768,7 +823,7 @@ function App() {
                   ))}
                 </div>
               ) : page === 'groups' ? (
-                <GroupList groups={filteredGroups} loading={loading} searching={Boolean(query.trim())} onAddStudent={user?.role === 'student' ? undefined : (groupId, email) => void runAction(() => call(`/groups/${groupId}/add-student`, 'POST', { email }), 'Ученик добавлен')} />
+                <GroupList onTool={(group_id, tool) => { setForm({ group_id }); setModal(tool); }} groups={filteredGroups} loading={loading} searching={Boolean(query.trim())} onAddStudent={user?.role === 'student' ? undefined : (groupId, email) => void runAction(() => call(`/groups/${groupId}/add-student`, 'POST', { email }), 'Ученик добавлен')} />
               ) : (
                 <div className="columns">
                   <div className="sessionlist">
@@ -782,6 +837,14 @@ function App() {
                       <SessionCard
                         key={session.id}
                         session={session}
+                        onEdit={() => {
+                          setForm({ ...scheduleFields(session), edit: session.id });
+                          setModal('session');
+                        }}
+                        onCancel={() => {
+                          setForm({ id: session.id, title: session.title, when: formatDate(session.starts_at) + ' ' + formatTime(session.starts_at) });
+                          setModal('cancel');
+                        }}
                         onProject={() => setProjectorId(session.id)}
                         group={groups.find((group) => group.id === session.group_id)}
                         role={user?.role ?? 'student'}
@@ -858,7 +921,9 @@ function App() {
           subjects={subjects}
           teachers={user?.role === 'admin' ? users.filter((account) => account.role !== 'student') : []}
           discoverableGroups={discoverableGroups}
-          memberships={modal === 'roster' ? memberships : pendingRequests}
+          sessions={sessions}
+          replaceForm={setForm}
+          memberships={modal === 'roster' || modal === 'grades' ? memberships : pendingRequests}
           updateForm={updateForm}
           close={() => setModal('')}
           runAction={runAction}
@@ -898,7 +963,7 @@ function Notice({ message, onClose }: { message: string; onClose: () => void }) 
   return <div className="notice">{message}<button onClick={onClose} aria-label="Закрыть"><X size={14} /></button></div>;
 }
 
-function GroupList({ groups, loading, searching, onAddStudent }: { groups: Group[]; loading: boolean; searching: boolean; onAddStudent?: (groupId: string, email: string) => void }) {
+function GroupList({ groups, loading, searching, onAddStudent, onTool }: { onTool: (id: string, tool: 'invite' | 'grades') => void; groups: Group[]; loading: boolean; searching: boolean; onAddStudent?: (groupId: string, email: string) => void }) {
   if (loading && groups.length === 0) return <div className="panel"><p className="muted">Загружаем группы…</p></div>;
   if (groups.length === 0) return <div className="panel empty"><BookOpen /><b>{searching ? 'Ничего не найдено' : 'Групп пока нет'}</b><span>{searching ? 'Попробуйте изменить запрос.' : 'Создайте группу или подайте заявку на вступление.'}</span></div>;
   return (
@@ -907,6 +972,10 @@ function GroupList({ groups, loading, searching, onAddStudent }: { groups: Group
         <div className="userrow" key={group.id}>
           <div className="avatar bluebg"><BookOpen size={16} /></div>
           <span>{group.name}<small>{group.subject} · {group.teacher}</small></span>
+          {onAddStudent && <div className="group-actions">
+            <button className="secondary" onClick={() => onTool(group.id, 'grades')}>Ведомость</button>
+            <button className="secondary" onClick={() => onTool(group.id, 'invite')}>QR-код</button>
+          </div>}
           {onAddStudent && (
             <form onSubmit={(event) => {
               event.preventDefault();
@@ -965,7 +1034,9 @@ function AdminPanel({ users, subjects, onRoleChange, onAddSubject }: {
   );
 }
 
-function SessionCard({ session, group, role, onProject, now, formatDate, formatTime, onBook, onAdvance, userId, onChange }: {
+function SessionCard({ session, group, role, onEdit, onCancel, onProject, now, formatDate, formatTime, onBook, onAdvance, userId, onChange }: {
+  onEdit: () => void;
+  onCancel: () => void;
   onProject: () => void;
   session: Session;
   group?: Group;
@@ -982,8 +1053,63 @@ function SessionCard({ session, group, role, onProject, now, formatDate, formatT
   const [comment, setComment] = useState('');
   const mine = session.slots.find(slot => slot.student_id === userId && slot.status === 'booked');
   const passed = session.slots.some(slot => slot.student_id === userId && slot.status === 'passed');
-  const availableCount = session.slots.filter((slot) => slot.status === 'available' && !slot.reserved && Date.parse(slot.starts_at) >= now).length;
+  const availableCount = session.slots.filter((slot) => slot.status === 'available' && !slot.reserved && Date.parse(slot.starts_at) > now).length;
   const nextBooked = session.slots.find((slot) => slot.status === 'booked');
+  const streams = Boolean(session.stream_capacity);
+  const intervals = new Map<string, Slot[]>();
+  if (streams) {
+    for (const slot of session.slots) {
+      if (!intervals.has(slot.starts_at)) intervals.set(slot.starts_at, []);
+      intervals.get(slot.starts_at)!.push(slot);
+    }
+  }
+  const renderSlot = (slot: Slot) => {
+    const expired = slot.status === 'available' && Date.parse(slot.starts_at) < now;
+    const canAdvance = Date.parse(session.ends_at) > now && role !== 'student' && slot.status === 'booked' && (streams || slot === nextBooked) && Date.parse(slot.starts_at) <= now;
+    return (
+      <Fragment key={slot.slot_id}>
+        <div className={`slot ${expired ? 'expired' : slot.status}`}>
+          <span>{streams ? `№${slot.position + 1}` : formatTime(slot.starts_at)}{!streams && (slot.status === 'available' || slot.status === 'booked') && ` – ${formatTime(slot.ends_at)}`}</span>
+          <small>
+            {slot.status === 'booked'
+              ? slot.student || 'Занято'
+              : slot.status === 'available'
+                ? expired ? 'Время прошло' : slot.offered ? 'Предложено вам' : slot.reserved ? 'Предложено из листа ожидания' : 'Свободно'
+                : slot.status === 'passed'
+                  ? (streams ? `Сдано · ${slot.student}` : 'Сдано')
+                  : slot.status === 'closed' ? 'Завершено' : slot.status === 'revision' ? `На доработку · ${slot.student}${slot.feedback ? ' — ' + slot.feedback : ''}` : streams ? `Пропуск · ${slot.student}` : 'Пропуск'}
+          </small>
+          {role === 'student' && !passed && slot.status === 'available' && !expired && (!slot.reserved || slot.offered) &&
+            (!mine || Date.parse(mine.starts_at) > now) && (
+            <button onClick={() => mine ? onChange(slot.slot_id, 'move', mine.slot_id) : onBook(slot.slot_id)}>
+              {mine ? 'Перенести сюда' : slot.offered ? 'Принять предложение' : 'Записаться'}
+            </button>
+          )}
+          {role === 'student' && mine === slot && Date.parse(slot.starts_at) > now &&
+            <button onClick={() => onChange(slot.slot_id, 'cancel')}>Отменить запись</button>}
+          {canAdvance && (
+            <>
+              <button className="tiny" onClick={() => onAdvance(session.id, slot.slot_id, 'passed')}>Сдал</button>
+              <button className="tiny" onClick={() => { setRevisionSlot(slot.slot_id); setComment(''); }}>На доработку</button>
+              <button className="tiny mutedbtn" onClick={() => onAdvance(session.id, slot.slot_id, 'skipped')}>Пропуск</button>
+            </>
+          )}
+        </div>
+        {canAdvance && revisionSlot === slot.slot_id && (
+          <form className="modalform" onSubmit={event => {
+            event.preventDefault();
+            onAdvance(session.id, revisionSlot, 'revision', comment.trim());
+            setRevisionSlot('');
+          }}>
+            <label>Что исправить<input required maxLength={500} value={comment} onChange={event => setComment(event.target.value)} /></label>
+            <button className="secondary" disabled={!comment.trim()}>Сохранить результат</button>
+            <button type="button" className="linkbtn" onClick={() => setRevisionSlot('')}>Отмена</button>
+          </form>
+        )}
+      </Fragment>
+    );
+  };
+
   return (
     <article className="session">
       <div className="datebox">
@@ -993,62 +1119,46 @@ function SessionCard({ session, group, role, onProject, now, formatDate, formatT
       <div className="sessionbody">
         <div className="sessionmeta">
           <span className="tag blue">{group?.subject ?? 'Лабораторная'}</span>
+          {streams && <span className="tag">По потокам · до {session.stream_capacity} чел.</span>}
           <span className="muted">{formatDate(session.starts_at)}</span>
         </div>
         <h3>{session.title}</h3>
         <div className="sessionfoot">
           <span><Clock3 size={14} />{formatTime(session.starts_at)} — {formatTime(session.ends_at)} · UTC+3</span>
           <span><Users size={14} />Свободно: {availableCount}</span>
+          {role !== 'student' && Date.parse(session.starts_at) > now && <>
+            <button className="secondary" onClick={onEdit}>Изменить</button>
+            <button className="secondary" onClick={onCancel}>Отменить защиту</button>
+          </>}
           {role !== 'student' && Date.parse(session.ends_at) > now &&
             <button className="secondary" onClick={onProject}>Режим проектора</button>}
           {role === 'student' && mine && <span>Ваша запись №{mine.position + 1}</span>}
         </div>
         <div className="slots">
-          {session.slots.map((slot) => {
-            const expired = slot.status === 'available' && Date.parse(slot.starts_at) < now;
-            const canAdvance = Date.parse(session.ends_at) > now && role !== 'student' && slot === nextBooked && Date.parse(slot.starts_at) <= now;
+          {!streams ? session.slots.map(renderSlot) : Array.from(intervals, ([start, seats]) => {
+            const open = Date.parse(start) > now;
+            const free = seats.filter(seat => seat.status === 'available' && !seat.reserved);
+            const offered = seats.find(seat => seat.offered);
+            const target = offered ?? free[0];
+            const roster = seats.filter(seat => seat.status !== 'available' && (role !== 'student' || seat.student_id === userId));
+            const canBook = role === 'student' && open && target && !passed &&
+              (!mine || (mine.starts_at !== start && Date.parse(mine.starts_at) > now));
             return (
-            <div className={`slot ${expired ? 'expired' : slot.status}`} key={slot.slot_id}>
-              <span>{formatTime(slot.starts_at)}{(slot.status === 'available' || slot.status === 'booked') && ` – ${formatTime(slot.ends_at)}`}</span>
-              <small>
-                {slot.status === 'booked'
-                  ? slot.student || 'Занято'
-                  : slot.status === 'available'
-                    ? expired ? 'Время прошло' : slot.offered ? 'Предложено вам' : slot.reserved ? 'Предложено из листа ожидания' : 'Свободно'
-                    : slot.status === 'passed'
-                      ? 'Сдано'
-                      : slot.status === 'closed' ? 'Завершено' : slot.status === 'revision' ? `На доработку · ${slot.student}${slot.feedback ? ' — ' + slot.feedback : ''}` : 'Пропуск'}
-              </small>
-              {role === 'student' && !passed && slot.status === 'available' && !expired && (!slot.reserved || slot.offered) &&
-                (!mine || Date.parse(mine.starts_at) > now) && (
-                <button onClick={() => mine ? onChange(slot.slot_id, 'move', mine.slot_id) : onBook(slot.slot_id)}>
-                  {mine ? 'Перенести сюда' : slot.offered ? 'Принять предложение' : 'Записаться'}
-                </button>
-              )}
-              {role === 'student' && mine === slot && Date.parse(slot.starts_at) > now &&
-                <button onClick={() => onChange(slot.slot_id, 'cancel')}>Отменить запись</button>}
-              {canAdvance && (
-                <>
-                  <button className="tiny" onClick={() => onAdvance(session.id, slot.slot_id, 'passed')}>Сдал</button>
-                  <button className="tiny" onClick={() => { setRevisionSlot(slot.slot_id); setComment(''); }}>На доработку</button>
-                  <button className="tiny mutedbtn" onClick={() => onAdvance(session.id, slot.slot_id, 'skipped')}>Пропуск</button>
-                </>
-              )}
-            </div>
+              <section className="stream" key={start}>
+                <div className="stream-head">
+                  <b>{formatTime(start)} – {formatTime(seats[0].ends_at)}</b>
+                  <small>{!open ? (Date.parse(seats[0].ends_at) > now ? 'Идёт поток' : 'Завершён') :
+                    offered ? 'Предложено вам' : mine?.starts_at === start ? 'Ваш поток' :
+                    `Свободно: ${free.length} из ${seats.length}`}</small>
+                  {canBook && <button className="secondary" onClick={() => mine ? onChange(target.slot_id, 'move', mine.slot_id) : onBook(target.slot_id)}>
+                    {mine ? 'Перенести сюда' : offered ? 'Принять предложение' : 'Записаться'}
+                  </button>}
+                </div>
+                {roster.map(renderSlot)}
+              </section>
             );
           })}
-          {revisionSlot && revisionSlot === nextBooked?.slot_id && (
-            <form className="modalform" onSubmit={event => {
-              event.preventDefault();
-              onAdvance(session.id, revisionSlot, 'revision', comment.trim());
-              setRevisionSlot('');
-            }}>
-              <label>Что исправить<input required maxLength={500} value={comment} onChange={event => setComment(event.target.value)} /></label>
-              <button className="secondary" disabled={!comment.trim()}>Сохранить результат</button>
-              <button type="button" className="linkbtn" onClick={() => setRevisionSlot('')}>Отмена</button>
-            </form>
-          )}
-          {role === 'student' && !mine && !passed && Date.parse(session.ends_at) > now && (session.waiting || availableCount === 0) && (
+          {role === 'student' && !mine && !passed && Date.parse(session.ends_at) > now && (session.waiting || (availableCount === 0 && (!streams || session.slots.some(slot => Date.parse(slot.starts_at) > now)))) && (
             <button className="secondary" onClick={() => onChange(session.id, session.waiting ? 'leave' : 'wait')}>
               {session.waiting ? 'Выйти из листа ожидания' : 'Встать в лист ожидания'}
             </button>
@@ -1094,7 +1204,9 @@ function WeekPanel({ sessions, now }: { sessions: Session[]; now: number }) {
   );
 }
 
-function AppModal({ modal, form, groups, subjects, teachers, discoverableGroups, memberships, updateForm, close, runAction, call, formatGroup }: {
+function AppModal({ modal, sessions, replaceForm, form, groups, subjects, teachers, discoverableGroups, memberships, updateForm, close, runAction, call, formatGroup }: {
+  sessions: Session[];
+  replaceForm: (values: Record<string,string>) => void;
   modal: Exclude<Modal, '' | 'register'>;
   form: Record<string, string>;
   groups: Group[];
@@ -1110,34 +1222,78 @@ function AppModal({ modal, form, groups, subjects, teachers, discoverableGroups,
 }) {
   const titles: Record<Exclude<Modal, '' | 'register'>, string> = {
     group: 'Новая учебная группа',
-    session: 'Создать защиту',
+    session: form.edit ? 'Изменить защиту' : 'Создать защиту',
+    cancel: 'Отменить защиту?',
+    grades: 'Ведомость группы',
+    invite: 'Приглашение по QR-коду',
     join: 'Вступить в группу',
     subject: 'Новый предмет',
     requests: 'Заявки на вступление',
     roster: 'Состав групп',
   };
 
+  const [templates, setTemplates] = useState<ScheduleTemplate[]>([]);
+  const [templateError, setTemplateError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const editing = sessions.find(s => s.id === form.edit);
+  const locked = editing?.slots.some(s => s.status !== 'available');
+  const repeat = form.frequency ? Number(form.repeat || 2) : 1;
+  useEffect(() => {
+    if (modal !== 'session' || form.edit) return;
+    let active = true;
+    call('/sessions/templates').then(result => {
+      if (active) setTemplates(result.templates ?? []);
+    }).catch(() => { if (active) setTemplateError('Шаблоны недоступны. Заполните форму вручную.'); });
+    return () => { active = false; };
+  }, [modal, form.edit]);
+
+  const selected = groups.find(g => g.id === form.group_id);
+  const streams = form.mode === 'streams';
+  const capacity = Number(form.capacity ?? 5);
+  const interval = Number(form.slot_minutes ?? 20);
+  const end = form.starts_at && form.end_time ? form.starts_at.slice(0, 10) + 'T' + form.end_time : '';
+  const count = (Date.parse(end + '+03:00') - Date.parse(form.starts_at + '+03:00')) / 60000 / interval;
+  const issue = !end ? 'Укажите начало и окончание в один день.' :
+    count <= 0 ? 'Окончание должно быть позже начала.' :
+    !Number.isInteger(interval) || interval < 1 || !Number.isInteger(count) ? 'Разделите время на полные интервалы без остатка.' :
+    !Number.isInteger(capacity) || capacity < 1 || capacity > 100 ? 'В потоке может быть от 1 до 100 человек.' :
+    count * capacity > 1000 ? 'На одну защиту можно создать до 1000 мест.' : '';
+
+  const overLimit = streams && !issue && count * capacity * repeat > 5000;
   const submitSession = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (saving) return;
+    setSaving(true);
     const startsAt = form.starts_at ? new Date(`${form.starts_at}+03:00`).toISOString() : '';
     void runAction(
-      () => call('/sessions', 'POST', {
-        ...form,
+      () => call(form.edit ? '/sessions/' + form.edit + '/edit' : '/sessions', 'POST', {
+        ...(!form.edit ? { repeat, weeks: Number(form.frequency || 1), template: form.template?.trim() } : {}),
+        group_id: form.group_id,
+        title: form.title,
+        ...(streams ? { stream_capacity: capacity, ends_at: new Date(end + '+03:00').toISOString() } : {}),
         starts_at: startsAt,
         slot_minutes: Number(form.slot_minutes || 20),
       }),
-      'Расписание создано',
-    );
+      form.edit ? 'Защита изменена' : repeat > 1 ? 'Создано занятий: ' + repeat : 'Расписание создано',
+    ).finally(() => setSaving(false));
   };
 
   return (
     <div className="modalshade" onMouseDown={(event) => event.target === event.currentTarget && close()}>
-      <div className="modal">
+      <div className={modal === 'grades' ? 'modal grade-modal' : 'modal'}>
         <div className="modalhead">
           <div><div className="eyebrow">QUEUE LAB</div><h2>{titles[modal]}</h2></div>
           <button className="iconbtn" onClick={close} aria-label="Закрыть"><X size={18} /></button>
         </div>
 
+        {modal === 'invite' && selected && <Invite group={selected}/>}
+        {modal === 'grades' && selected && <Gradebook group={selected} members={memberships} sessions={sessions}/>}
+        {modal === 'cancel' && <div className="modalform">
+          <strong>{form.title} · {form.when}</strong>
+          <p>Отменится только это занятие. Записи и лист ожидания будут удалены. Участники получат уведомления.</p>
+          <button className="primary" onClick={() => runAction(() => call('/sessions/' + form.id + '/cancel-session', 'POST'), 'Защита отменена')}>Да, отменить защиту</button>
+          <button className="secondary" onClick={close}>Оставить защиту</button>
+        </div>}
         {modal === 'group' && (
           <form onSubmit={(event) => {
             event.preventDefault();
@@ -1164,9 +1320,36 @@ function AppModal({ modal, form, groups, subjects, teachers, discoverableGroups,
         )}
 
         {modal === 'session' && (
-          <form onSubmit={submitSession} className="modalform">
+          <form onSubmit={submitSession} className="modalform schedule-form">
+            {form.edit && <div className="hint">Меняется только это занятие. {locked && 'Записи сохранятся. Для переноса измените время начала.'}</div>}
+            {!form.edit && templates.length > 0 && <div className="template-picker">
+              <label>Шаблон
+                <select aria-label="Шаблон" value={form.template_id ?? ''} onChange={event => {
+                  const item = templates.find(t => t.id === event.target.value);
+                  if (!item) return replaceForm({ slot_minutes: '20' });
+                  const values = scheduleFields(item.settings);
+                  const first = new Date(item.settings.starts_at);
+                  const step = (item.settings.weeks || 1) * 7 * 86400000;
+                  const periods = Math.max(1, Math.floor((Date.now() - first.getTime()) / step) + 1);
+                  values.starts_at = moscowInput(new Date(first.getTime() + periods * step).toISOString());
+                  replaceForm({ ...values, template_id: item.id });
+                }}>
+                  <option value="">Без шаблона</option>
+                  {templates.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+                </select>
+              </label>
+              {form.template_id && <button type="button" className="linkbtn" onClick={async () => {
+                if (!window.confirm('Удалить шаблон? Созданные защиты сохранятся.')) return;
+                try {
+                  await call('/sessions/templates','POST',{id:form.template_id});
+                  setTemplates(list => list.filter(t => t.id !== form.template_id));
+                  updateForm('template_id', '');
+                } catch { setTemplateError('Не удалось удалить шаблон.'); }
+              }}>Удалить шаблон</button>}
+            </div>}
+            {templateError && <small role="alert">{templateError}</small>}
             <label>Группа
-              <select required value={form.group_id ?? ''} onChange={(event) => updateForm('group_id', event.target.value)}>
+              <select disabled={!!form.edit} required value={form.group_id ?? ''} onChange={(event) => updateForm('group_id', event.target.value)}>
                 <option value="">Выберите группу</option>
                 {groups.map((group) => <option value={group.id} key={group.id}>{group.name} · {group.subject}</option>)}
               </select>
@@ -1174,14 +1357,61 @@ function AppModal({ modal, form, groups, subjects, teachers, discoverableGroups,
             <label>Название защиты
               <input required minLength={2} placeholder="Лабораторная № 3" value={form.title ?? ''} onChange={(event) => updateForm('title', event.target.value)} />
             </label>
-            <label>Начало пары (Москва)
-              <input required type="datetime-local" value={form.starts_at ?? ''} onChange={(event) => updateForm('starts_at', event.target.value)} />
+            <label>Тип защиты
+              <select disabled={locked} value={form.mode ?? 'standard'} onChange={event => updateForm('mode', event.target.value)}>
+                <option value="standard">Стандартная очередь</option>
+                <option value="streams">По потокам</option>
+              </select>
             </label>
-            <label>Длительность слота, мин
-              <input type="number" min="5" max="60" value={form.slot_minutes ?? '20'} onChange={(event) => updateForm('slot_minutes', event.target.value)} />
+            <label>{streams ? 'Начало (Москва)' : 'Начало пары (Москва)'}
+              <input required type="datetime-local" value={form.starts_at ?? ''} onChange={event => {
+                const value = event.target.value;
+                if (locked && editing && streams && value) {
+                  const endAt = Date.parse(value + '+03:00') + Date.parse(editing.ends_at) - Date.parse(editing.starts_at);
+                  updateForm('end_time', moscowInput(new Date(endAt).toISOString()).slice(11));
+                }
+                updateForm('starts_at', value);
+              }} />
             </label>
-            <div className="hint">Пара длится 1 час 20 минут. Слоты создаются автоматически.</div>
-            <button className="primary full">Создать расписание <ArrowRight size={16} /></button>
+            {streams && <label>Окончание (Москва)
+              <input required disabled={locked} type="time" value={form.end_time ?? ''} onChange={event => updateForm('end_time', event.target.value)} />
+            </label>}
+            <div className={streams ? 'stream-fields' : ''}>
+              <label>{streams ? 'Интервал, мин' : 'Длительность слота, мин'}
+                <input required disabled={locked} type="number" min={streams ? 1 : 5} max={streams ? 1440 : 60} value={form.slot_minutes ?? '20'} onChange={event => updateForm('slot_minutes', event.target.value)} />
+              </label>
+              {streams && <label>Человек в потоке
+                <input required disabled={locked} type="number" min="1" max="100" value={form.capacity ?? '5'} onChange={event => updateForm('capacity', event.target.value)} />
+              </label>}
+            </div>
+            <div className="hint" aria-live="polite">{streams ? issue || `Потоков: ${count} · Мест всего: ${count * capacity}. Каждый выбирает одно время.` : 'Пара длится 1 час 20 минут. Слоты создаются автоматически.'}</div>
+            {!form.edit && <>
+              <div className="stream-fields">
+                <label>Повторять
+                  <select value={form.frequency ?? ''} onChange={e => {
+                    updateForm('frequency', e.target.value);
+                    if (Number(form.repeat || 1) < 2) updateForm('repeat', '2');
+                  }}>
+                    <option value="">Один раз</option>
+                    <option value="1">Каждую неделю</option>
+                    <option value="2">Раз в две недели</option>
+                  </select>
+                </label>
+                {form.frequency && <label>Всего занятий
+                  <input type="number" min="2" max="26" required value={form.repeat ?? '2'} onChange={e => updateForm('repeat', e.target.value)}/>
+                </label>}
+              </div>
+              {form.frequency && form.starts_at && repeat >= 2 && repeat <= 26 && <small className="muted">
+                Последнее занятие: {new Date(Date.parse(form.starts_at + '+03:00') + (repeat - 1) * Number(form.frequency) * 604800000).toLocaleDateString('ru-RU',{timeZone:'Europe/Moscow'})}
+              </small>}
+              <label>Сохранить как шаблон
+                <input maxLength={80} placeholder="Необязательно · название шаблона" value={form.template ?? ''} onChange={e => updateForm('template', e.target.value)}/>
+              </label>
+            </>}
+            {overLimit && <small role="alert">В серии может быть до 5000 мест. Уменьшите число занятий или мест.</small>}
+            <button disabled={saving || overLimit || (streams && !!issue)} className="primary full">
+              {form.edit ? 'Сохранить изменения' : 'Создать расписание'} <ArrowRight size={16} />
+            </button>
           </form>
         )}
 

@@ -486,10 +486,36 @@ func TestIntegrationQueueWorkflow(t *testing.T) {
 			}
 		}
 		check(1)
-		if _, err = db.Exec("UPDATE telegram_links SET muted=ARRAY['revision'] WHERE user_id=$1", student.User.ID); err != nil {
-			t.Fatal(err)
+		var preferences struct {
+			Linked       bool
+			Muted, Kinds []string
+		}
+		call(t, "GET", "/telegram", student.Token, nil, 200, &preferences)
+		if !preferences.Linked || len(preferences.Kinds) != 8 {
+			t.Fatal(preferences)
+		}
+		mute := response{"kind": "revision", "enabled": false}
+		call(t, "PATCH", "/telegram", teacher.Token, mute, 400, nil)
+		call(t, "PATCH", "/telegram", otherStudent.Token, mute, 409, nil)
+		call(t, "PATCH", "/telegram", student.Token, response{"kind": "revision"}, 400, nil)
+		call(t, "PATCH", "/telegram", student.Token, mute, 200, nil)
+		call(t, "PATCH", "/telegram", student.Token, mute, 200, &preferences)
+		if len(preferences.Muted) != 1 || preferences.Muted[0] != "revision" {
+			t.Fatal(preferences)
 		}
 		check(0)
+		if _, err = db.Exec("UPDATE telegram_links SET muted=array_append(muted,'today') WHERE user_id=$1", student.User.ID); err != nil {
+			t.Fatal(err)
+		}
+		call(t, "PATCH", "/telegram", student.Token, response{"kind": "revision", "enabled": true}, 200, &preferences)
+		if len(preferences.Muted) != 1 || preferences.Muted[0] != "today" {
+			t.Fatal(preferences)
+		}
+		check(1)
+		call(t, "GET", "/telegram", admin.Token, nil, 200, &preferences)
+		if len(preferences.Kinds) != 4 || len(preferences.Muted) != 0 {
+			t.Fatal(preferences)
+		}
 	})
 
 	t.Run("archive retention follows session end", func(t *testing.T) {

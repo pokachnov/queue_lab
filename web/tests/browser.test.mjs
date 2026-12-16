@@ -440,14 +440,62 @@ test('new queue notification opens the schedule and marks the item read', async 
 });
 
 test('Telegram settings issue a private bot link', async t => {
-  const {page} = await openApp(t);
+  const {page} = await openApp(t,{clock:true});
   await page.route('**/api/telegram',route=>route.fulfill({json:route.request().method()==='POST'
     ? {url:'https://t.me/queue_lab_hse_bot?start=test'} : {enabled:true,linked:false}}));
   await page.getByRole('button',{name:'Настройки',exact:true}).click();
   await page.getByRole('button',{name:'Подключить Telegram'}).click();
-  assert.equal(await page.getByRole('link',{name:'Открыть бота и нажать Start'}).getAttribute('href'),
+  assert.equal(await page.getByRole('link',{name:'Открыть Telegram'}).getAttribute('href'),
     'https://t.me/queue_lab_hse_bot?start=test');
+  await page.getByRole('timer').waitFor();
+  await page.clock.fastForward(600100);
+  await page.getByText(/Срок действия ссылки истёк/).waitFor();
+  assert.equal(await page.getByRole('link',{name:'Открыть Telegram'}).count(),0);
+  await page.getByRole('button',{name:'Обновить ссылку'}).click();
+  await page.getByRole('link',{name:'Открыть Telegram'}).waitFor();
 });
+
+for (const role of ['student','teacher','admin']) {
+  test(`Telegram preferences sync for ${role}`, async t => {
+    const width = role === 'student' ? 390 : 1440;
+    const {page} = await openApp(t,{role,width,clock:true});
+    const kinds = role === 'student' ? ['today','published','queue','offer','shift','revision','result','decision'] : ['today','requests','queue','summary'];
+    let linked = false;
+    let muted = ['queue'];
+    await page.route('**/api/telegram',route=>{
+      const req = route.request();
+      if(req.method()==='POST') return route.fulfill({json:{url:'https://t.me/queue_lab_hse_bot?start=test',expires_in:600}});
+      if(req.method()==='PATCH') {
+        const {kind,enabled}=req.postDataJSON();
+        muted=enabled?muted.filter(k=>k!==kind):[...muted,kind];
+      }
+      if(req.method()==='DELETE') linked=false;
+      return route.fulfill({json:{enabled:true,linked,kinds,muted}});
+    });
+    if(width<600) await page.locator('.mobilemenu').click();
+    await page.getByRole('button',{name:'Настройки',exact:true}).click();
+    await page.getByRole('button',{name:'Подключить Telegram'}).click();
+    await page.getByRole('timer').waitFor();
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width);
+    linked=true;
+    await page.clock.fastForward(3500);
+    await page.getByText('Telegram подключён').waitFor();
+    assert.equal(await page.getByRole('switch').count(),kinds.length);
+    const queue=page.getByRole('switch',{name:'Очередь'});
+    assert.equal(await queue.getAttribute('aria-checked'),'false');
+    await queue.click();
+    await page.getByText('Настройки сохранены').waitFor();
+    assert.deepEqual(muted,[]);
+    assert.equal(await queue.getAttribute('aria-checked'),'true');
+    muted=['queue'];
+    await page.clock.fastForward(11000);
+    await page.getByRole('switch',{name:'Очередь',checked:false}).waitFor();
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width);
+    await page.getByText('Отключить Telegram',{exact:true}).click();
+    await page.getByText('Да, отключить').click();
+    await page.getByRole('button',{name:'Подключить Telegram'}).waitFor();
+  });
+}
 
 for (const width of [390, 1440]) {
   test(`create streams with preview at ${width}px`, async t => {

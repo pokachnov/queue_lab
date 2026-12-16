@@ -1,0 +1,43 @@
+.tg-settings { margin-top:24px; padding-top:22px; border-top:1px solid var(--line); font-size:14px }
+.tg-heading,.tg-label,.tg-actions,.tg-hint { display:flex; flex-wrap:wrap; gap:12px; align-items:center }
+.tg-settings .tg-heading h3 { margin:0 0 4px; font:700 16px Manrope, sans-serif }
+.tg-settings .tg-actions .secondary { margin-top:0; font-family:inherit }
+.tg-heading .muted,.tg-hint { font-size:13px; color:var(--muted) }
+.tg-icon,.tg-primary,.tg-connected,.tg-hint [role=timer] {
+  display:inline-flex; justify-content:center; align-items:center; gap:8px;
+}
+.tg-icon { background:#179bd7; color:white; width:42px; height:42px; border-radius:50% }
+.tg-settings .tg-primary {
+  background:#087bb5; border:0; color:white; font-weight:700; text-decoration:none;
+  border-radius:9px; min-height:42px; padding:10px 18px; font-size:14px;
+}
+.tg-settings .tg-primary:hover { background:#05689b }
+.tg-connected { margin-left:auto; padding:7px 12px; border-radius:20px; background:#16ad751a; font-weight:600; font-size:13px }
+.tg-connected,.tg-label small { color:#08734e }
+html[data-theme=dark] :is(.tg-connected,.tg-label small) { color:#60e1ac }
+.tg-actions,.tg-label { margin-top:20px }
+.tg-hint { margin-top:12px }
+.tg-hint b { color:var(--text) }
+.tg-hint [role=timer] { font-variant-numeric:tabular-nums }
+.tg-options { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,380px),1fr)); column-gap:28px; margin:12px 0 }
+.tg-options button {
+  border:none; border-top:1px solid var(--line); background:none; color:var(--text);
+  display:grid; grid-template-columns:auto 1fr auto; gap:12px; align-items:center;
+  padding:16px 4px; font-weight:600; text-align:left;
+}
+.tg-options button:hover { background:var(--surface2) }
+.tg-options svg { color:var(--muted) }
+.tg-options small { display:block; font-size:12px; font-weight:400; margin-top:4px; line-height:1.45; color:var(--muted) }
+.tg-options i { width:38px; height:22px; padding:3px; background:#718093; border-radius:22px }
+.tg-options i::after { content:''; display:block; border-radius:50%; width:16px; height:16px; background:white }
+.tg-options [aria-checked=true] i { background:#087bb5 }
+.tg-options [aria-checked=true] i::after { transform:translateX(16px) }
+.tg-unlink { background:none; border:0; padding:10px 0; color:var(--muted); font-size:13px }
+.tg-unlink:hover { color:var(--text); text-decoration:underline }
+@media(max-width:600px) {
+  .tg-connected { margin-left:0 }
+  .tg-settings .tg-primary,.tg-actions button { width:100% }
+  .tg-settings .tg-heading h3 { font-size:14px }
+  .tg-heading { gap:8px }
+  .tg-icon { width:32px; height:32px }
+}

@@ -197,8 +197,50 @@ test('admin can open subject management', async (t) => {
   await page.getByRole('heading', { name: 'Новый предмет' }).waitFor();
 });
 
+for (const width of [320, 390, 820, 1024, 1440]) {
+  test(`landing demo and registration at ${width}px`, async t => {
+    const { page, requests } = await openApp(t, { signedIn: false, width });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+    await page.getByText('Попробовать демо').click();
+    await page.getByText('Завершить первую защиту').click();
+    await page.getByText('Время изменилось на 14:35').waitFor();
+    await page.getByText('Пропустить отсутствующего').click();
+    await page.getByText('Ваша очередь', { exact: true }).waitFor();
+    await page.getByText('Повторить демо').click();
+    await page.getByText('Все места заняты').click();
+    await page.getByText(/сервис предлагает его/).waitFor();
+    await page.getByText('Чем QueueLab отличается', { exact: false }).click();
+    await page.getByRole('link', { name: 'ITMO.Queue' }).waitFor();
+    await page.getByRole('button', { name: 'Создать аккаунт' }).first().click();
+    await page.getByRole('heading', { name: 'Создать аккаунт' }).waitFor();
+    await page.getByRole('button', { name: 'На главную' }).click();
+    await page.getByRole('button', { name: 'Включить тёмную тему' }).click();
+    await page.getByRole('button', { name: 'Включить светлую тему' }).waitFor();
+    await page.getByRole('button', { name: 'Войти' }).waitFor();
+    assert.equal(requests.length, 0);
+  });
+}
+
+for (const width of [390, 1440]) {
+  test(`home and Telegram link from dashboard at ${width}px`, async t => {
+    const { page } = await openApp(t, { signedIn: true, width });
+    const channel = page.getByRole('link', { name: 'Телеграм-канал QueueLab' });
+    assert.equal(await channel.getAttribute('href'), 'https://t.me/queuelab_hse');
+    if (width === 390) await page.locator('.mobilemenu').click();
+    await page.getByRole('button', { name: 'На главную' }).click();
+    await page.locator('.landing').waitFor();
+    assert.equal(await channel.getAttribute('href'), 'https://t.me/queuelab_hse');
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+    await page.getByRole('button', { name: 'В кабинет', exact: true }).click();
+    await page.getByRole('heading', { name: session.title }).waitFor();
+  });
+}
+
 test('login shows rejection, accepts retry, and supports logout', async (t) => {
   const { page, requests } = await openApp(t, { signedIn: false });
+  await page.getByRole('button', { name: 'Войти', exact: true }).click();
+  await page.getByRole('button', { name: 'На главную' }).click();
+  await page.getByRole('button', { name: 'Войти', exact: true }).click();
   await page.locator('input[type=email]').fill('student@example.test');
   const password = page.locator('input[type=password]');
   const login = page.getByRole('button', { name: 'Войти', exact: true });

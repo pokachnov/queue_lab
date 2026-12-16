@@ -1,4 +1,5 @@
 import TelegramSettings from './TelegramSettings';
+import Landing, { SocialLinks } from './Landing';
 import Notifications from './Notifications';
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import {
@@ -8,6 +9,7 @@ import {
   CalendarDays,
   Check,
   Clock3,
+  Globe,
   Home,
   LogOut,
   Menu,
@@ -112,6 +114,7 @@ function App() {
     localStorage.removeItem('token');
     return localStorage.getItem('session') ?? '';
   });
+  const [landingOpen, setLandingOpen] = useState(!session);
   const [user, setUser] = useState<User | null>(readStoredUser);
   const [projectorId, setProjectorId] = useState('');
   const [scheduleUpdated, setScheduleUpdated] = useState(0);
@@ -149,6 +152,7 @@ function App() {
     }
     if (!response.ok) {
       if (response.status === 401) {
+        setLandingOpen(false);
         localStorage.removeItem('session');
         localStorage.removeItem('user');
         setSession('');
@@ -430,13 +434,39 @@ function App() {
       </main>
     );
   }
+  const themeButton = (
+    <button
+      className="iconbtn"
+      onClick={() => setTheme(theme === 'light' ? 'dark' : 'light')}
+      aria-label={theme === 'light' ? 'Включить тёмную тему' : 'Включить светлую тему'}
+    >
+      {theme === 'light' ? <Moon size={18} /> : <Sun size={18} />}
+    </button>
+  );
+
+  const goHome = () => {
+    setNotice('');
+    setForm({});
+    setModal('');
+    if (window.matchMedia(mobileSidebar).matches) setNavOpen(false);
+    setLandingOpen(true);
+    window.scrollTo(0, 0);
+  };
+
+  if (landingOpen) {
+    return <Landing signedIn={Boolean(session)} themeButton={themeButton} onStart={register => {
+      if (location.hash) history.replaceState(history.state, '', location.pathname + location.search);
+      setModal(!session && register ? 'register' : '');
+      setLandingOpen(false);
+      window.scrollTo(0, 0);
+    }} />;
+  }
+
   if (!session) {
     const isRegistering = modal === 'register';
     return (
       <div className="authpage">
-        <div className="authbrand">
-          <span>queue<span className="orange">lab</span></span>
-        </div>
+        <button className="authbrand back-home" onClick={goHome}>← На главную</button>
 
         <div className="authcard">
           <div className="eyebrow">ЛАБОРАТОРНЫЕ · ОЧЕРЕДЬ</div>
@@ -498,6 +528,7 @@ function App() {
           >
             {isRegistering ? 'Уже есть аккаунт? Войти' : 'Нет аккаунта? Зарегистрироваться'}
           </button>
+          <SocialLinks/>
           {notice && <Notice message={notice} onClose={() => setNotice('')} />}
         </div>
 
@@ -563,6 +594,9 @@ function App() {
         </nav>
 
         <div className="sidebottom">
+          <button className="navitem" onClick={goHome} aria-label="На главную" title="На главную">
+            <Globe size={17} />{navOpen && <span>На главную</span>}
+          </button>
           <button className={`navitem ${page === 'settings' ? 'selected' : ''}`} onClick={() => navigateSidebar('settings')} aria-label="Настройки" aria-current={page === 'settings' ? 'page' : undefined}>
             <Settings size={17} />{navOpen && <span>Настройки</span>}
           </button>
@@ -608,13 +642,7 @@ function App() {
                 onChange={(event) => setQuery(event.target.value)}
               />
             </label>
-            <button
-              className="iconbtn"
-              onClick={() => setTheme(theme === 'light' ? 'dark' : 'light')}
-              aria-label={theme === 'light' ? 'Включить тёмную тему' : 'Включить светлую тему'}
-            >
-              {theme === 'light' ? <Moon size={18} /> : <Sun size={18} />}
-            </button>
+            {themeButton}
             <div className="avatar bluebg">{user?.name?.[0]}</div>
           </div>
         </header>
@@ -815,6 +843,7 @@ function App() {
           )}
 
           <footer>
+            {page === 'overview' && <SocialLinks/>}
             © 2026 QueueLab <span>·</span> Сделано для комфортной учёбы
             <span className="smallright">Все времена: Москва (UTC+3)</span>
           </footer>

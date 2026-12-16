@@ -5,11 +5,13 @@ web/dist/
 web/*.tsbuildinfo
 out/
 .telegram-token*
+.telegram-proxy*
 .telegram-worker.lock
 __pycache__/
 
 # Local deployment files for the team server
 /scripts/configure-telegram.sh
+/scripts/landing-wsl.sh
 /scripts/update-team-server.sh
 /ОПИСАНИЕ.md
 .env.*

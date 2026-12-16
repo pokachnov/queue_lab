@@ -47,11 +47,22 @@ def delivery_sql():
         "/* PERSONAL_FEED */", feed.replace("$1", "recipient.user_id").replace("$2", "recipient.role"))
 
 
+def telegram_client():
+    # The token validator and polling worker must use the same route.
+    config = ROOT.parent / ".telegram-proxy"
+    proxy = os.getenv("TELEGRAM_PROXY_URL") or (
+        config.read_text(encoding="utf8").strip() if config.is_file() else ""
+    )
+    if not proxy:
+        return urllib.request.build_opener()
+    return urllib.request.build_opener(urllib.request.ProxyHandler({"https": proxy}))
+
+
 def telegram(token, method, **data):
     req = urllib.request.Request(f"https://api.telegram.org/bot{token}/{method}",
                                  data=json.dumps(data).encode(),
                                  headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=25) as res:
+    with telegram_client().open(req, timeout=30) as res:
         return json.load(res)["result"]
 
 

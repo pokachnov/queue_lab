@@ -6,5 +6,9 @@ web/dist
 web/*.tsbuildinfo
 out
 .telegram-token*
+.telegram-proxy*
 .telegram-worker.lock
+scripts/configure-telegram.sh
+scripts/landing-wsl.sh
+scripts/update-team-server.sh
 __pycache__/
